@@ -4,7 +4,6 @@ import Markdown from 'react-markdown'
 import { BLOG_ARTICLES } from '../data/blog'
 import { ARTICLE_CONTENTS } from '../data/articleContents'
 import type { Lang } from '../App'
-import AboutProject from '../components/AboutProject'
 import { ArticleAudioPlayer } from '../components/ArticleAudioPlayer'
 
 type BlogPageProps = {
@@ -19,7 +18,7 @@ type BlogPageProps = {
   initialShowFavorites?: boolean
 }
 
-type ViewState = 'cover' | 'journal' | 'article' | 'collaboration' | 'about'
+type ViewState = 'cover' | 'journal' | 'article' | 'collaboration'
 
 const getWebApp = () => {
   if (typeof window !== 'undefined') {
@@ -244,7 +243,6 @@ export function BlogPage({
         collabEmailLabel: 'Почта',
         copyBtn: 'Скопировать',
         copiedBtn: 'Скопировано!',
-        aboutBtn: 'О проекте',
         shareBtn: 'Поделиться',
         articleFavAdd: 'В закладки',
         articleFavRemove: 'Сохранено',
@@ -283,7 +281,6 @@ export function BlogPage({
         collabEmailLabel: 'Пошта',
         copyBtn: 'Скопіювати',
         copiedBtn: 'Скопійовано!',
-        aboutBtn: 'Про проєкт',
         shareBtn: 'Поділитися',
         articleFavAdd: 'У закладки',
         articleFavRemove: 'Збережено',
@@ -322,7 +319,6 @@ export function BlogPage({
         collabEmailLabel: 'E-Mail',
         copyBtn: 'Kopieren',
         copiedBtn: 'Kopiert!',
-        aboutBtn: 'Über das Projekt',
         shareBtn: 'Teilen',
         articleFavAdd: 'Speichern',
         articleFavRemove: 'Gespeichert',
@@ -475,7 +471,7 @@ export function BlogPage({
             onClick={() => {
               haptic('light')
               if (view === 'journal') { setShowOnlyFavorites(false); setActiveFilter('all'); setView('cover') } 
-              else if (view === 'collaboration' || view === 'about') setView('cover')
+              else if (view === 'collaboration') setView('cover')
               else onBack?.()
             }}
             className={`pointer-events-auto group flex items-center gap-2 px-3.5 py-2 rounded-full text-[10px] font-sans uppercase tracking-[0.2em] outline-none border border-current/20 bg-current/10 backdrop-blur-md cursor-pointer transition-colors ${cText} ${cHover}`}
@@ -674,21 +670,7 @@ export function BlogPage({
                   support@cordwaine.app
                 </span>
               </button>
-
-              <button 
-                onClick={() => { haptic('light'); setView('about') }}
-                className={`mt-8 text-[10px] font-sans uppercase tracking-[0.3em] border-b pb-1 transition-colors ${cTextMuted} hover:text-current ${cLine}`}
-              >
-                {t.aboutBtn}
-              </button>
             </div>
-          </motion.div>
-        )}
-
-        {/* ================= ABOUT VIEW ================= */}
-        {view === 'about' && (
-          <motion.div key="about" variants={pageVariants} initial="hidden" animate="show" exit="exit" className={`absolute inset-0 z-50 ${cBg} ${cText} overflow-y-auto pb-24 pt-6`}>
-             <AboutProject lang={lang} onClose={() => setView('collaboration')} />
           </motion.div>
         )}
 
