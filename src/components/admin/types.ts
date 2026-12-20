@@ -46,6 +46,13 @@ export type UserItem = {
   last_seen: string;
   pro_count: number;
   is_banned: boolean;
+  ip?: string;
+  country?: string;
+  city?: string;
+  browser?: string;
+  os?: string;
+  device?: string;
+  ref?: string;
 };
 
 export type BannedItem = {
@@ -69,9 +76,14 @@ export type AdminStats = {
   via?: 'telegram' | 'web';
   days: number;
   hideAdmin: boolean;
+  hideOneHit?: boolean;
   summary: {
     tgUnique: number;
     webUnique: number;
+    webUniqueIps?: number;
+    webWithIpCount?: number;
+    webOneHit?: number;
+    webActive?: number;
     totalEvents: number;
     prevTgUnique: number;
     prevWebUnique: number;
@@ -133,6 +145,12 @@ export type UserProfile = {
     page: string;
     platform: string;
     created_at: string;
+    ip?: string;
+    country?: string;
+    city?: string;
+    browser?: string;
+    os?: string;
+    ref?: string;
   }>;
   adminHistory: Array<{
     event: string;
@@ -200,4 +218,10 @@ export function formatDelta(cur: number, prev: number): { text: string; positive
   const pct = Math.round(((cur - prev) / prev) * 100);
   if (pct === 0) return { text: '0%', positive: false, neutral: true };
   return { text: `${pct > 0 ? '+' : ''}${pct}%`, positive: pct > 0, neutral: false };
+}
+
+export function countryFlag(code?: string): string {
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return '';
+  const up = code.toUpperCase();
+  return String.fromCodePoint(127397 + up.charCodeAt(0), 127397 + up.charCodeAt(1));
 }
