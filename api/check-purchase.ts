@@ -27,6 +27,10 @@ const WEB_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const OTP_TTL_MS = 2 * 60 * 1000;
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
+const ADMIN_IGNORE_COOKIE = 'cw_admin_ignore';
+const BOT_UA_RE =
+  /bot|crawler|spider|slurp|mediapartners|adsbot|bingpreview|googlebot|yandex|duckduckbot|baiduspider|facebookexternalhit|facebot|twitterbot|telegrambot|whatsapp|viber|skypeuripreview|discordbot|slackbot|linkedinbot|pinterest|applebot|semrush|ahrefs|mj12bot|dotbot|petalbot|bytespider|gptbot|claudebot|anthropic|perplexity|headlesschrome|phantomjs|puppeteer|playwright|selenium|webdriver|lighthouse|pagespeed|gtmetrix|pingdom|uptimerobot|statuscake|curl|wget|python-requests|python-urllib|httpx|aiohttp|axios|node-fetch|undici|go-http-client|java\/|apache-httpclient|okhttp|postman|insomnia|vercel-screenshot|vercel-favicon/i;
+
 type AuthResult = {
   ok: boolean;
   adminId: string;
@@ -415,6 +419,99 @@ function getSql() {
 
 function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
+}
+
+function getHeader(req: VercelRequest, name: string): string {
+  const val = req.headers[name.toLowerCase()];
+  if (Array.isArray(val)) return (val[0] || '').trim();
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function getClientIp(req: VercelRequest): string {
+  const xff = getHeader(req, 'x-forwarded-for');
+  if (xff) return xff.split(',')[0].trim().slice(0, 64);
+  return getHeader(req, 'x-real-ip').slice(0, 64);
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+function isBotRequest(ua: string, req: VercelRequest): boolean {
+  const prefetchHeaders = [
+    getHeader(req, 'purpose'),
+    getHeader(req, 'x-purpose'),
+    getHeader(req, 'sec-purpose'),
+    getHeader(req, 'x-moz'),
+  ].join(' ');
+  if (/prefetch|preview/i.test(prefetchHeaders)) return true;
+  if (/headlesschrome/i.test(getHeader(req, 'sec-ch-ua'))) return true;
+  if (!ua || ua.length < 10) return true;
+  return BOT_UA_RE.test(ua);
+}
+
+function parseUserAgent(ua: string): { browser: string; os: string; device: string } {
+  if (!ua) return { browser: 'Unknown', os: 'Unknown', device: 'unknown' };
+
+  let browser = 'Other';
+  if (/YaBrowser\//i.test(ua)) browser = 'Yandex';
+  else if (/Edg\/|EdgiOS\/|EdgA\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
+  else if (/SamsungBrowser\//i.test(ua)) browser = 'Samsung';
+  else if (/Firefox\/|FxiOS\//i.test(ua)) browser = 'Firefox';
+  else if (/CriOS\/|Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/Safari\//i.test(ua) && /Version\//i.test(ua)) browser = 'Safari';
+  else if (/Telegram/i.test(ua)) browser = 'TG WebView';
+
+  let os = 'Other';
+  if (/iPhone/i.test(ua)) os = 'iOS (iPhone)';
+  else if (/iPad/i.test(ua)) os = 'iPadOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows NT/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/CrOS/i.test(ua)) os = 'ChromeOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  let device = 'desktop';
+  if (/iPad|Tablet/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua))) device = 'tablet';
+  else if (/Mobile|iPhone|Android/i.test(ua)) device = 'mobile';
+
+  return { browser, os, device };
+}
+
+function setAdminIgnoreCookie(req: VercelRequest, res: VercelResponse): void {
+  const isHttps = getHeader(req, 'x-forwarded-proto') === 'https' || process.env.VERCEL === '1';
+  const cookie = [
+    `${ADMIN_IGNORE_COOKIE}=1`,
+    'Path=/',
+    'Max-Age=2592000',
+    'HttpOnly',
+    'SameSite=Lax',
+    ...(isHttps ? ['Secure'] : []),
+  ].join('; ');
+  res.setHeader('Set-Cookie', cookie);
+}
+
+function hasAdminIgnoreCookie(req: VercelRequest): boolean {
+  const cookieHeader = getHeader(req, 'cookie');
+  return /(?:^|;\s*)cw_admin_ignore=1(?:;|$)/.test(cookieHeader);
+}
+
+function extractClientMeta(meta: unknown) {
+  const obj = parseMetaObj(meta);
+  return {
+    ip: typeof obj.ip === 'string' ? obj.ip : '',
+    country: typeof obj.country === 'string' ? obj.country : '',
+    city: typeof obj.city === 'string' ? obj.city : '',
+    browser: typeof obj.browser === 'string' ? obj.browser : '',
+    os: typeof obj.os === 'string' ? obj.os : '',
+    device: typeof obj.device === 'string' ? obj.device : '',
+    ref: typeof obj.ref === 'string' ? obj.ref : '',
+  };
 }
 
 async function getSneakersCols(sql: ReturnType<typeof getSql>) {
@@ -2037,6 +2134,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         console.error('audit otp login log error:', logErr);
       }
 
+      setAdminIgnoreCookie(req, res);
       return res.status(200).json({ ok: true, token, expiresAt: new Date(sessionExp).toISOString(), ttlHours: 12 });
     }
 
@@ -2065,11 +2163,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const username = String(body.username || '').slice(0, 80);
       const firstName = String(body.firstName || body.first_name || '').slice(0, 80);
       const source = body.source === 'telegram' ? 'telegram' : 'web';
-      const platform = String(body.platform || 'unknown').slice(0, 40);
+      const rawPlatform = String(body.platform || '').trim();
       const lang = String(body.lang || 'unknown').slice(0, 16);
       const eventName = String(body.event || 'page_view').slice(0, 64);
       const page = String(body.page || 'welcome').slice(0, 64);
-      const meta = body.meta ? JSON.stringify(body.meta).slice(0, 1000) : null;
 
       if (!userId) return res.status(200).json({ ok: true, banned: false });
 
@@ -2080,6 +2177,66 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           banned: true,
           reason: String(banRows[0].reason || 'Доступ ограничен администратором'),
         });
+      }
+
+      const ua = getHeader(req, 'user-agent');
+      if (source === 'web' && isBotRequest(ua, req)) {
+        return res.status(200).json({ ok: true, banned: false, skipped: 'bot' });
+      }
+
+      if (source === 'web' && hasAdminIgnoreCookie(req)) {
+        return res.status(200).json({ ok: true, banned: false, skipped: 'admin' });
+      }
+
+      const uaInfo = parseUserAgent(ua);
+      const ip = getClientIp(req);
+      const country = getHeader(req, 'x-vercel-ip-country').toUpperCase().slice(0, 8);
+      const city = safeDecode(getHeader(req, 'x-vercel-ip-city')).slice(0, 64);
+
+      const platform = (
+        rawPlatform && rawPlatform.toLowerCase() !== 'unknown'
+          ? rawPlatform
+          : `${uaInfo.os.split(' ')[0]} · ${uaInfo.browser}`
+      ).slice(0, 40);
+
+      const baseMeta =
+        body.meta && typeof body.meta === 'object' && !Array.isArray(body.meta)
+          ? { ...(body.meta as Record<string, unknown>) }
+          : body.meta != null
+            ? { raw: String(body.meta).slice(0, 200) }
+            : {};
+
+      let ref = '';
+      if (typeof baseMeta.ref === 'string') ref = baseMeta.ref;
+      else if (typeof baseMeta.referrer === 'string') ref = baseMeta.referrer;
+      else if (typeof body.referrer === 'string') ref = body.referrer;
+      else {
+        const headerRef = getHeader(req, 'referer');
+        const host = getHeader(req, 'host').toLowerCase();
+        if (headerRef && host) {
+          try {
+            const refHost = new URL(headerRef).host.toLowerCase();
+            if (refHost && refHost !== host) ref = headerRef;
+          } catch {
+            // ignore bad URL
+          }
+        }
+      }
+
+      const coreMeta: Record<string, unknown> = {
+        ...(ip ? { ip } : {}),
+        ...(country ? { country } : {}),
+        ...(city ? { city } : {}),
+        browser: uaInfo.browser,
+        os: uaInfo.os,
+        device: uaInfo.device,
+        ...(ref ? { ref: ref.slice(0, 160) } : {}),
+        ua: ua.slice(0, 180),
+      };
+
+      let meta = JSON.stringify({ ...baseMeta, ...coreMeta });
+      if (meta.length > 950) {
+        meta = JSON.stringify({ ...coreMeta, ua: ua.slice(0, 100) }).slice(0, 950);
       }
 
       await sql`
@@ -2094,12 +2251,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const auth = authorizeAdmin(req);
       if (!auth.ok) return res.status(403).json({ ok: false, error: 'Forbidden' });
 
+      if (auth.via === 'web') setAdminIgnoreCookie(req, res);
+
       if (String(req.query.check || '') === '1') {
         return res.status(200).json({ ok: true, admin: true, via: auth.via });
       }
 
       const daysNum = Math.min(3650, Math.max(1, Number(req.query.days || 7) || 7));
       const hideAdmin = String(req.query.hideAdmin || '1') !== '0';
+      const hideOneHit = String(req.query.hideOneHit || '0') === '1';
       const excludeId = hideAdmin && auth.adminId ? auth.adminId : '__none__';
 
       const now = Date.now();
@@ -2107,6 +2267,37 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const prevSinceIso = new Date(now - daysNum * 2 * 86400000).toISOString();
       const fourteenDaysIso = new Date(now - 14 * 86400000).toISOString();
       const thirtyDaysIso = new Date(now - 30 * 86400000).toISOString();
+
+      const webQualityRows = await sql`
+        SELECT
+          user_id,
+          COUNT(*)::int AS cnt,
+          (ARRAY_AGG(meta ORDER BY created_at DESC) FILTER (
+            WHERE meta IS NOT NULL AND meta::text <> '' AND meta::text <> '{}'
+          ))[1] AS last_meta
+        FROM app_events
+        WHERE created_at >= ${sinceIso}::timestamptz
+          AND source = 'web'
+          AND user_id <> ${excludeId}
+        GROUP BY user_id
+        LIMIT 5000
+      `;
+
+      let webOneHit = 0;
+      let webActive = 0;
+      let webWithIpCount = 0;
+      const uniqueIpSet = new Set<string>();
+
+      for (const wr of webQualityRows) {
+        const cnt = Number(wr.cnt || 0);
+        if (cnt <= 1) webOneHit += 1;
+        else webActive += 1;
+        const m = extractClientMeta(wr.last_meta);
+        if (m.ip) {
+          webWithIpCount += 1;
+          uniqueIpSet.add(m.ip);
+        }
+      }
 
       const summaryRows = await sql`
         SELECT
@@ -2117,6 +2308,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE created_at >= ${sinceIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
       `;
 
       const prevSummaryRows = await sql`
@@ -2129,6 +2327,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           AND created_at < ${sinceIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${prevSinceIso}::timestamptz
+              AND created_at < ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
       `;
 
       const retentionRows = await sql`
@@ -2144,6 +2350,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           WHERE created_at >= ${sinceIso}::timestamptz
             AND source IN ('telegram', 'web')
             AND user_id <> ${excludeId}
+            AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+              SELECT user_id FROM app_events
+              WHERE created_at >= ${sinceIso}::timestamptz
+                AND source = 'web'
+                AND user_id <> ${excludeId}
+              GROUP BY user_id HAVING COUNT(*) >= 2
+            ))
         ),
         active_30 AS (
           SELECT user_id, COUNT(DISTINCT DATE(created_at)) AS active_days
@@ -2173,6 +2386,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE created_at >= ${fourteenDaysIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${fourteenDaysIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY DATE(created_at)
         ORDER BY DATE(created_at) ASC
       `;
@@ -2207,6 +2427,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE created_at >= ${sinceIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY COALESCE(NULLIF(page, ''), 'welcome')
         ORDER BY (COUNT(DISTINCT user_id)) DESC, COUNT(*) DESC
         LIMIT 16
@@ -2221,6 +2448,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE created_at >= ${sinceIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY event
         ORDER BY COUNT(*) DESC
         LIMIT 16
@@ -2234,6 +2468,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE created_at >= ${sinceIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY UPPER(COALESCE(NULLIF(lang, ''), 'UNKNOWN'))
         ORDER BY value DESC
         LIMIT 8
@@ -2247,6 +2488,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE created_at >= ${sinceIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY LOWER(COALESCE(NULLIF(platform, ''), 'unknown'))
         ORDER BY value DESC
         LIMIT 8
@@ -2281,12 +2529,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const usersRows = await sql`
         SELECT
           e.user_id,
-          MAX(e.username) AS username,
-          MAX(e.first_name) AS first_name,
-          MAX(e.source) AS source,
-          MAX(e.platform) AS platform,
-          MAX(e.lang) AS lang,
+          MAX(NULLIF(e.username, '')) AS username,
+          MAX(NULLIF(e.first_name, '')) AS first_name,
+          (ARRAY_AGG(e.source ORDER BY e.created_at DESC))[1] AS source,
+          (ARRAY_AGG(e.platform ORDER BY e.created_at DESC))[1] AS platform,
+          (ARRAY_AGG(e.lang ORDER BY e.created_at DESC))[1] AS lang,
           (ARRAY_AGG(e.page ORDER BY e.created_at DESC))[1] AS last_page,
+          (ARRAY_AGG(e.meta ORDER BY e.created_at DESC) FILTER (
+            WHERE e.meta IS NOT NULL AND e.meta::text <> '' AND e.meta::text <> '{}'
+          ))[1] AS last_meta,
           COUNT(*)::int AS events,
           MAX(e.created_at) AS last_seen,
           COALESCE(p.pro_count, 0)::int AS pro_count,
@@ -2301,9 +2552,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         WHERE e.created_at >= ${sinceIso}::timestamptz
           AND e.source IN ('telegram', 'web')
           AND e.user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR e.source = 'telegram' OR e.user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${sinceIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY e.user_id, p.pro_count, b.user_id
         ORDER BY MAX(e.created_at) DESC
-        LIMIT 80
+        LIMIT 100
       `;
 
       const bannedRows = await sql`
@@ -2333,9 +2591,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         via: auth.via,
         days: daysNum,
         hideAdmin,
+        hideOneHit,
         summary: {
           tgUnique: Number(cur.tg_unique || 0),
           webUnique: Number(cur.web_unique || 0),
+          webUniqueIps: uniqueIpSet.size,
+          webWithIpCount,
+          webOneHit,
+          webActive,
           totalEvents: Number(cur.total_events || 0),
           prevTgUnique: Number(prev.tg_unique || 0),
           prevWebUnique: Number(prev.web_unique || 0),
@@ -2377,6 +2640,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           last_seen: String(r.last_seen || ''),
           pro_count: Number(r.pro_count || 0),
           is_banned: Boolean(r.is_banned),
+          ...extractClientMeta(r.last_meta),
         })),
         banned: bannedRows.map((r) => ({
           user_id: String(r.user_id),
@@ -2402,6 +2666,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const dateStr = String(req.query.date || '').trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return res.status(400).json({ ok: false, error: 'Invalid date' });
       const hideAdmin = String(req.query.hideAdmin || '1') !== '0';
+      const hideOneHit = String(req.query.hideOneHit || '0') === '1';
       const excludeId = hideAdmin && auth.adminId ? auth.adminId : '__none__';
 
       const startIso = `${dateStr}T00:00:00.000Z`;
@@ -2417,6 +2682,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           AND created_at <= ${endIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${startIso}::timestamptz
+              AND created_at <= ${endIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
       `;
 
       const topPages = await sql`
@@ -2426,6 +2699,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           AND created_at <= ${endIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${startIso}::timestamptz
+              AND created_at <= ${endIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY COALESCE(NULLIF(page, ''), 'welcome')
         ORDER BY count DESC
         LIMIT 8
@@ -2443,6 +2724,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           AND created_at <= ${endIso}::timestamptz
           AND source IN ('telegram', 'web')
           AND user_id <> ${excludeId}
+          AND (${!hideOneHit}::boolean OR source = 'telegram' OR user_id IN (
+            SELECT user_id FROM app_events
+            WHERE created_at >= ${startIso}::timestamptz
+              AND created_at <= ${endIso}::timestamptz
+              AND source = 'web'
+              AND user_id <> ${excludeId}
+            GROUP BY user_id HAVING COUNT(*) >= 2
+          ))
         GROUP BY user_id
         ORDER BY events DESC
         LIMIT 12
@@ -2505,7 +2794,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       const [events, purchases, ban, adminHistory] = await Promise.all([
         sql`
-          SELECT event, page, platform, created_at
+          SELECT event, page, platform, meta, created_at
           FROM app_events
           WHERE user_id = ${targetId} AND source IN ('telegram', 'web')
           ORDER BY created_at DESC
@@ -2528,12 +2817,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         products: purchases.map((p) => String(p.product_id)),
         isBanned: ban.length > 0,
         banReason: ban.length > 0 ? String(ban[0].reason || '') : '',
-        events: events.map((e) => ({
-          event: String(e.event),
-          page: String(e.page || 'welcome'),
-          platform: String(e.platform || 'unknown'),
-          created_at: String(e.created_at),
-        })),
+        events: events.map((e) => {
+          const m = extractClientMeta(e.meta);
+          return {
+            event: String(e.event),
+            page: String(e.page || 'welcome'),
+            platform: String(e.platform || 'unknown'),
+            created_at: String(e.created_at),
+            ...(m.ip ? { ip: m.ip } : {}),
+            ...(m.country ? { country: m.country } : {}),
+            ...(m.city ? { city: m.city } : {}),
+            ...(m.browser ? { browser: m.browser } : {}),
+            ...(m.os ? { os: m.os } : {}),
+            ...(m.ref ? { ref: m.ref } : {}),
+          };
+        }),
         adminHistory: adminHistory.map((h) => ({
           event: String(h.event),
           meta: formatAuditMeta(h.meta),
