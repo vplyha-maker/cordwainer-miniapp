@@ -47,6 +47,7 @@ import {
   DARK_INPUT_STYLE,
   PALETTE,
   PRO_CATALOG,
+  countryFlag,
   formatDelta,
   formatShortDate,
 } from './admin/types';
@@ -135,6 +136,7 @@ export const AdminStatsButton: React.FC = () => {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [days, setDays] = useState<number>(7);
   const [hideAdmin, setHideAdmin] = useState<boolean>(true);
+  const [hideOneHit, setHideOneHit] = useState<boolean>(false);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -166,6 +168,9 @@ export const AdminStatsButton: React.FC = () => {
   const [profileLoadingId, setProfileLoadingId] = useState<string | null>(null);
 
   const [previewModal, setPreviewModal] = useState<PreviewModalData | null>(null);
+
+  const authModeRef = useRef<AuthMode>(authMode);
+  authModeRef.current = authMode;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -254,7 +259,7 @@ export const AdminStatsButton: React.FC = () => {
 
     const onHashChange = () => {
       if (hasAdminHash()) {
-        if (authMode === 'none') setShowOtpModal(true);
+        if (authModeRef.current === 'none') setShowOtpModal(true);
         else setOpen(true);
       }
     };
@@ -263,7 +268,7 @@ export const AdminStatsButton: React.FC = () => {
       active = false;
       window.removeEventListener('hashchange', onHashChange);
     };
-  }, [authMode]);
+  }, []);
 
   const handleRequestOtp = async () => {
     setOtpBusy(true);
@@ -333,7 +338,7 @@ export const AdminStatsButton: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const url = `/api/check-purchase?action=stats&days=${days}&hideAdmin=${hideAdmin ? '1' : '0'}`;
+      const url = `/api/check-purchase?action=stats&days=${days}&hideAdmin=${hideAdmin ? '1' : '0'}&hideOneHit=${hideOneHit ? '1' : '0'}`;
       const r = await fetch(url, { headers: buildAuthHeaders() });
       const data = (await r.json()) as AdminStats & { error?: string };
       if (r.status === 403 && authMode === 'web') {
@@ -352,7 +357,7 @@ export const AdminStatsButton: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [authMode, days, hideAdmin, buildAuthHeaders]);
+  }, [authMode, days, hideAdmin, hideOneHit, buildAuthHeaders]);
 
   useEffect(() => {
     if (open && authMode !== 'none') fetchStats();
@@ -362,7 +367,7 @@ export const AdminStatsButton: React.FC = () => {
     async (dayIso: string) => {
       setDayLoading(true);
       try {
-        const url = `/api/check-purchase?action=day&date=${encodeURIComponent(dayIso)}&hideAdmin=${hideAdmin ? '1' : '0'}`;
+        const url = `/api/check-purchase?action=day&date=${encodeURIComponent(dayIso)}&hideAdmin=${hideAdmin ? '1' : '0'}&hideOneHit=${hideOneHit ? '1' : '0'}`;
         const r = await fetch(url, { headers: buildAuthHeaders() });
         const data = (await r.json()) as DayDetail & { ok?: boolean };
         if (r.ok && data.ok) setDayDetail(data);
@@ -372,7 +377,7 @@ export const AdminStatsButton: React.FC = () => {
         setDayLoading(false);
       }
     },
-    [hideAdmin, buildAuthHeaders, showToast],
+    [hideAdmin, hideOneHit, buildAuthHeaders, showToast],
   );
 
   const handleToggleUser = async (uid: string) => {
@@ -557,6 +562,15 @@ export const AdminStatsButton: React.FC = () => {
     }
   };
 
+  const ipUserCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (!stats) return map;
+    for (const u of stats.users) {
+      if (u.ip) map[u.ip] = (map[u.ip] || 0) + 1;
+    }
+    return map;
+  }, [stats]);
+
   const filteredUsers = useMemo(() => {
     if (!stats) return [];
     const q = (userSearch || smartQuery).trim().toLowerCase();
@@ -568,7 +582,13 @@ export const AdminStatsButton: React.FC = () => {
           u.user_id.toLowerCase().includes(q) ||
           u.username.toLowerCase().includes(q) ||
           u.first_name.toLowerCase().includes(q) ||
-          u.last_page.toLowerCase().includes(q)
+          u.last_page.toLowerCase().includes(q) ||
+          (u.ip || '').toLowerCase().includes(q) ||
+          (u.city || '').toLowerCase().includes(q) ||
+          (u.country || '').toLowerCase().includes(q) ||
+          (u.browser || '').toLowerCase().includes(q) ||
+          (u.os || '').toLowerCase().includes(q) ||
+          (u.ref || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => {
@@ -586,7 +606,10 @@ export const AdminStatsButton: React.FC = () => {
         (u) =>
           u.user_id.toLowerCase().includes(q) ||
           u.username.toLowerCase().includes(q) ||
-          u.first_name.toLowerCase().includes(q),
+          u.first_name.toLowerCase().includes(q) ||
+          (u.ip || '').toLowerCase().includes(q) ||
+          (u.city || '').toLowerCase().includes(q) ||
+          (u.country || '').toLowerCase().includes(q),
       )
       .slice(0, 4);
     const pages = stats.pages.filter((p) => p.page.toLowerCase().includes(q)).slice(0, 4);
@@ -838,7 +861,7 @@ export const AdminStatsButton: React.FC = () => {
                       type="text"
                       value={smartQuery}
                       onChange={(e) => setSmartQuery(e.target.value)}
-                      placeholder="Поиск: Telegram ID, @username, раздел..."
+                      placeholder="Поиск: Telegram ID, @username, IP, город, раздел..."
                       style={DARK_INPUT_STYLE}
                       className="w-full rounded-xl border border-white/15 px-3 py-2 text-[13px] focus:outline-none focus:border-[#C9A86A]"
                       autoFocus
@@ -860,8 +883,16 @@ export const AdminStatsButton: React.FC = () => {
                             className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-white/[0.06] text-left"
                           >
                             <span className="truncate">
-                              {u.username ? `@${u.username}` : u.first_name || 'Guest'}{' '}
-                              <span className="font-mono text-[#8D867C]">#{u.user_id}</span>
+                              {u.username
+                                ? `@${u.username}`
+                                : u.first_name ||
+                                  (u.city || u.country
+                                    ? `${countryFlag(u.country)} ${u.city || u.country}`
+                                    : 'Guest')}{' '}
+                              <span className="font-mono text-[#8D867C]">
+                                #{u.user_id}
+                                {u.ip ? ` · ${u.ip}` : ''}
+                              </span>
                             </span>
                             <span className="text-[#C9A86A] shrink-0">Люди →</span>
                           </button>
@@ -957,6 +988,19 @@ export const AdminStatsButton: React.FC = () => {
 
                     <button
                       type="button"
+                      onClick={() => setHideOneHit((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[12px] font-medium transition ${
+                        hideOneHit
+                          ? 'border-[#5B9BFF]/50 bg-[#5B9BFF]/15 text-[#5B9BFF]'
+                          : 'border-white/10 bg-[#141412] text-[#9A9389]'
+                      }`}
+                    >
+                      {hideOneHit && <Check className="w-3.5 h-3.5" />}
+                      Без 1-хит
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={handleSavePreset}
                       className="rounded-xl border border-white/10 bg-[#141412] px-2.5 py-1.5 text-[11px] text-[#BDB6AC]"
                     >
@@ -1032,6 +1076,9 @@ export const AdminStatsButton: React.FC = () => {
                                 {stats.summary.webUnique}
                               </div>
                               <div className="mt-1 text-[11px] text-[#8D867C]">
+                                IP: {stats.summary.webUniqueIps ?? 0} · 1-хит: {stats.summary.webOneHit ?? 0}
+                              </div>
+                              <div className="mt-0.5 text-[10px] text-[#787269]">
                                 Сред. соб./чел: {stats.summary.avgEventsPerUser}
                               </div>
                             </div>
@@ -1403,7 +1450,7 @@ export const AdminStatsButton: React.FC = () => {
                         type="text"
                         value={userSearch}
                         onChange={(e) => setUserSearch(e.target.value)}
-                        placeholder="Поиск по ID, @username, имени или разделу..."
+                        placeholder="Поиск: ID, @username, IP, город, браузер..."
                         style={DARK_INPUT_STYLE}
                         className="w-full rounded-xl border border-white/15 px-3.5 py-2 text-[13px] focus:outline-none focus:border-[#C9A86A]"
                       />
@@ -1480,8 +1527,23 @@ export const AdminStatsButton: React.FC = () => {
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 flex-wrap">
                                     <span className="text-[13px] font-semibold text-[#F5F1EB] truncate">
-                                      {u.username ? `@${u.username}` : u.first_name || 'Guest'}
+                                      {u.username
+                                        ? `@${u.username}`
+                                        : u.first_name ||
+                                          (u.city || u.country
+                                            ? `${countryFlag(u.country)} ${u.city || u.country}`
+                                            : 'Guest')}
                                     </span>
+                                    {u.source === 'web' && u.events <= 1 && (
+                                      <span className="rounded-md bg-[#F5B041]/15 px-1.5 py-0.5 text-[10px] font-mono text-[#F5B041]">
+                                        1-хит
+                                      </span>
+                                    )}
+                                    {u.ip && (ipUserCounts[u.ip] || 0) > 1 && (
+                                      <span className="rounded-md bg-[#A87BFF]/15 px-1.5 py-0.5 text-[10px] font-mono text-[#A87BFF]">
+                                        IP ×{ipUserCounts[u.ip]}
+                                      </span>
+                                    )}
                                     {u.pro_count > 0 && (
                                       <span className="rounded-md bg-[#3FD08F]/15 px-1.5 py-0.5 text-[10px] font-mono text-[#3FD08F]">
                                         PRO ×{u.pro_count}
@@ -1496,6 +1558,19 @@ export const AdminStatsButton: React.FC = () => {
                                   <div className="text-[11px] font-mono text-[#8D867C] truncate">
                                     #{u.user_id} · {u.last_page} · {u.events} соб.
                                   </div>
+                                  {(u.ip || u.browser || u.os || u.city || u.country) && (
+                                    <div className="text-[10.5px] text-[#A8A095] truncate mt-0.5">
+                                      {[
+                                        u.country || u.city
+                                          ? `${countryFlag(u.country)} ${[u.city, u.country].filter(Boolean).join(', ')}`
+                                          : '',
+                                        [u.browser, u.os].filter(Boolean).join(' / '),
+                                        u.ip || '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                               <div className="text-right shrink-0">
@@ -1507,6 +1582,58 @@ export const AdminStatsButton: React.FC = () => {
 
                             {isOpen && (
                               <div className="px-3 pb-3 pt-2 border-t border-white/[0.06] bg-[#10100F] space-y-2.5 text-[12px]">
+                                {(u.ip || u.browser || u.os || u.country || u.city || u.ref) && (
+                                  <div className="rounded-xl border border-white/[0.06] bg-[#151513] p-2.5 space-y-1 text-[11px]">
+                                    {u.ip && (
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[#8D867C]">
+                                          IP: <span className="font-mono text-[#F5F1EB]">{u.ip}</span>
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={async () => {
+                                              const ok = await copyTextToClipboard(u.ip || '');
+                                              showToast(ok ? 'IP скопирован' : 'Не удалось скопировать');
+                                            }}
+                                            className="rounded-md border border-white/10 px-1.5 py-0.5 text-[10px] text-[#BDB6AC]"
+                                          >
+                                            Копировать
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setUserSearch(u.ip || '')}
+                                            className="rounded-md border border-[#A87BFF]/35 bg-[#A87BFF]/10 px-1.5 py-0.5 text-[10px] text-[#A87BFF]"
+                                          >
+                                            Все с IP
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                    {(u.country || u.city) && (
+                                      <div className="text-[#8D867C]">
+                                        Гео:{' '}
+                                        <span className="text-[#DED7CC]">
+                                          {countryFlag(u.country)} {[u.city, u.country].filter(Boolean).join(', ')}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {(u.browser || u.os || u.device) && (
+                                      <div className="text-[#8D867C]">
+                                        Устройство:{' '}
+                                        <span className="text-[#DED7CC]">
+                                          {[u.browser, u.os, u.device].filter(Boolean).join(' · ')}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {u.ref && (
+                                      <div className="text-[#8D867C] truncate">
+                                        Откуда: <span className="font-mono text-[#5B9BFF]">{u.ref}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="text-[#A8A095]">
                                     PRO:{' '}
@@ -1539,12 +1666,18 @@ export const AdminStatsButton: React.FC = () => {
                                     {prof.events.slice(0, 12).map((ev, idx) => (
                                       <div
                                         key={`${ev.created_at}-${idx}`}
-                                        className="flex items-center justify-between font-mono text-[11px] text-[#BDB6AC]"
+                                        className="flex items-center justify-between gap-2 font-mono text-[11px] text-[#BDB6AC]"
                                       >
-                                        <span>
+                                        <span className="truncate">
                                           {ev.event} · <span className="text-[#C9A86A]">{ev.page}</span>
+                                          {ev.city || ev.ip ? (
+                                            <span className="text-[#7E786E]">
+                                              {' '}
+                                              · {[ev.city, ev.ip].filter(Boolean).join(' ')}
+                                            </span>
+                                          ) : null}
                                         </span>
-                                        <span className="text-[#7E786E]">
+                                        <span className="text-[#7E786E] shrink-0">
                                           {formatShortDate(ev.created_at)}
                                         </span>
                                       </div>
