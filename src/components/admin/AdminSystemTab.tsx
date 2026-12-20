@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, Copy, Database, ExternalLink } from 'lucide-react';
 import { CloudOpsTab } from './CloudOpsTab';
 import { copyTextToClipboard } from './exportUtils';
@@ -36,6 +36,7 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
 
   const [health, setHealth] = useState<HealthData | null>(null);
   const [healthLoading, setHealthLoading] = useState<boolean>(false);
+  const [healthError, setHealthError] = useState<string | null>(null);
   const [mintingLink, setMintingLink] = useState<boolean>(false);
 
   const [dbSize, setDbSize] = useState<string>('—');
@@ -45,44 +46,69 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
   const [tables, setTables] = useState<NeonTableSummary[]>([]);
   const [tablesLoading, setTablesLoading] = useState<boolean>(false);
 
+  // Держим свежие пропсы в рефах, чтобы useEffect не ддосил бэк при каждом ререндере родителя
+  const headersRef = useRef(buildAuthHeaders);
+  const toastRef = useRef(showToast);
+  headersRef.current = buildAuthHeaders;
+  toastRef.current = showToast;
+
+  const tablesLoadedRef = useRef(false);
+
   const fetchHealth = useCallback(async () => {
     setHealthLoading(true);
+    setHealthError(null);
     try {
-      const r = await fetch('/api/check-purchase?action=health', { headers: buildAuthHeaders() });
-      const data = (await r.json()) as HealthData;
-      if (r.ok && data.ok) setHealth(data);
+      const r = await fetch('/api/check-purchase?action=health', {
+        headers: headersRef.current(),
+      });
+      const data = (await r.json()) as HealthData & { error?: string };
+      if (!r.ok || !data.ok) {
+        const msg = data.error || `Ошибка сервера (${r.status})`;
+        setHealthError(msg);
+        toastRef.current(msg);
+        return;
+      }
+      setHealth(data);
     } catch {
-      // ignore
+      const msg = 'Не удалось достучаться до телеметрии';
+      setHealthError(msg);
+      toastRef.current(msg);
     } finally {
       setHealthLoading(false);
     }
-  }, [buildAuthHeaders]);
+  }, []);
 
   const fetchTables = useCallback(async () => {
     setTablesLoading(true);
     try {
-      const r = await fetch('/api/check-purchase?action=db-tables', { headers: buildAuthHeaders() });
+      const r = await fetch('/api/check-purchase?action=db-tables', {
+        headers: headersRef.current(),
+      });
       const data = (await r.json()) as {
         ok?: boolean;
+        error?: string;
         dbSize?: string;
         dbBytes?: number;
         activeConns?: number;
         cacheHitPct?: number;
         tables?: NeonTableSummary[];
       };
-      if (r.ok && data.ok) {
-        setDbSize(data.dbSize || '—');
-        setDbBytes(data.dbBytes || 0);
-        setActiveConns(data.activeConns || 1);
-        setCacheHitPct(data.cacheHitPct ?? 100);
-        setTables(data.tables || []);
+      if (!r.ok || !data.ok) {
+        toastRef.current(data.error || `Не удалось загрузить таблицы (${r.status})`);
+        return;
       }
+      setDbSize(data.dbSize || '—');
+      setDbBytes(data.dbBytes ?? 0);
+      setActiveConns(data.activeConns ?? 1);
+      setCacheHitPct(data.cacheHitPct ?? 100);
+      setTables(data.tables || []);
+      tablesLoadedRef.current = true;
     } catch {
-      showToast('Не удалось загрузить таблицы Neon');
+      toastRef.current('Не удалось загрузить таблицы Neon');
     } finally {
       setTablesLoading(false);
     }
-  }, [buildAuthHeaders, showToast]);
+  }, []);
 
   const handleMintChromeLink = async (mode: 'open' | 'copy') => {
     if (authMode !== 'telegram') return;
@@ -90,28 +116,28 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
     try {
       const r = await fetch('/api/check-purchase?action=web-token', {
         method: 'POST',
-        headers: buildAuthHeaders(),
+        headers: headersRef.current(),
       });
       const data = (await r.json()) as { ok?: boolean; token?: string; error?: string };
       if (!r.ok || !data.ok || !data.token) {
-        showToast(data.error || 'Не удалось создать ссылку');
+        toastRef.current(data.error || 'Не удалось создать ссылку');
         return;
       }
       const magicUrl = `${window.location.origin}/#admin_token=${data.token}`;
       if (mode === 'copy') {
         const copied = await copyTextToClipboard(magicUrl);
-        showToast(copied ? 'Ссылка (12 ч) скопирована' : 'Не удалось скопировать');
+        toastRef.current(copied ? 'Ссылка (12 ч) скопирована' : 'Не удалось скопировать');
         return;
       }
       const tgWebApp = (window as unknown as TgWindow).Telegram?.WebApp;
       if (tgWebApp && typeof tgWebApp.openLink === 'function') {
         tgWebApp.openLink(magicUrl);
-        showToast('Открываю панель в Chrome...');
+        toastRef.current('Открываю панель в Chrome...');
       } else {
-        window.open(magicUrl, '_blank');
+        window.open(magicUrl, '_blank', 'noopener,noreferrer');
       }
     } catch {
-      showToast('Ошибка сети');
+      toastRef.current('Ошибка сети');
     } finally {
       setMintingLink(false);
     }
@@ -119,8 +145,8 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
 
   useEffect(() => {
     if (subTab === 'health') fetchHealth();
-    if (subTab === 'neon' && tables.length === 0) fetchTables();
-  }, [subTab, fetchHealth, fetchTables, tables.length]);
+    if (subTab === 'neon' && !tablesLoadedRef.current) fetchTables();
+  }, [subTab, fetchHealth, fetchTables]);
 
   return (
     <div className="space-y-3">
@@ -193,8 +219,9 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
               </div>
               <button
                 type="button"
+                disabled={healthLoading}
                 onClick={fetchHealth}
-                className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-[#C9A86A]"
+                className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] text-[#C9A86A] disabled:opacity-50"
               >
                 {healthLoading ? 'Пинг...' : 'Проверить'}
               </button>
@@ -227,6 +254,8 @@ export const AdminSystemTab: React.FC<AdminSystemTabProps> = ({
                   </div>
                 </div>
               </div>
+            ) : healthError ? (
+              <div className="text-[12px] text-[#F06A7E]">{healthError}</div>
             ) : (
               <div className="text-[12px] text-[#8D867C]">Загрузка телеметрии...</div>
             )}
